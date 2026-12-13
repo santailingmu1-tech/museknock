@@ -19,7 +19,6 @@ import { wecom } from './providers/wecom.ts'
 import { x } from './providers/x.ts'
 import { customWebhook, inbox, type WorkerEnv } from './webhook.ts'
 import { googleOAuthCallback, googleOAuthStart, photoUpload } from './photos.ts'
-import { voiceGetAudio, voiceGetQueue, voicePlayerPage, voicePostAck, voicePostItem } from './voice.ts'
 import { homePage, privacyPage, termsPage } from './pages.ts'
 
 export { Inbox } from './inbox.ts'
@@ -60,21 +59,6 @@ app.post(
   bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN) }),
   photoUpload,
 )
-
-const voiceAuth = bearerAuth<WorkerEnv>({
-  verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN),
-})
-app.post(
-  '/v1/voice/items',
-  bodyLimit({ maxSize: 8 * 1024 * 1024 }),
-  checkTokenRoles,
-  voiceAuth,
-  voicePostItem,
-)
-app.get('/v1/voice/queue', checkTokenRoles, voiceAuth, voiceGetQueue)
-app.get('/v1/voice/items/:id', checkTokenRoles, voiceAuth, voiceGetAudio)
-app.post('/v1/voice/ack', bodyLimit({ maxSize: 4 * 1024 }), checkTokenRoles, voiceAuth, voicePostAck)
-app.get('/player', voicePlayerPage)
 
 app.get('/oauth/start', googleOAuthStart)
 app.get('/oauth/callback', googleOAuthCallback)
