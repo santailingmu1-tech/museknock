@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { startWorker } from './worker.ts'
 
 const hookToken = 'HOOK_TOKEN-test'
 const queuePath = '/v1/voice/queue'
 const ackPath = '/v1/voice/ack'
+const wsPath = '/v1/voice/ws'
+
+// `ws` ships with miniflare's dependency tree but has no bundled types;
+// describe just the client surface these tests use.
+interface WsClient {
+  on(event: 'open' | 'message' | 'error', listener: (data?: unknown) => void): void
+  send(data: string): void
+  close(): void
+}
+const { WebSocket: WsClientSocket } = createRequire(import.meta.url)('ws') as {
+  WebSocket: new (
+    url: string,
+    options?: { headers?: Record<string, string> },
+  ) => WsClient
+}
 
 test('voice queue requires the hook token on every route', async (t) => {
   const worker = await startWorker()
@@ -121,6 +137,78 @@ test('a dedicated app token separates device reads from posting', async (t) => {
   assert.equal(items.length, 1)
   assert.equal((await call(ackPath, 'POST', hookToken, { id: items[0].id })).status, 401)
   assert.equal((await call(ackPath, 'POST', 'app-token-test', { id: items[0].id })).status, 204)
+})
+
+test('voice websocket requires the app token and an upgrade', async (t) => {
+  const worker = await startWorker()
+  t.after(() => worker.close())
+  const get = (token?: string) =>
+    fetch(new URL(wsPath, worker.url), {
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    })
+  assert.equal((await get()).status, 401)
+  assert.equal((await get('wrong-token')).status, 401)
+  // Authenticated but not a WebSocket handshake: the route itself answers.
+  assert.equal((await get(hookToken)).status, 426)
+})
+
+test('voice websocket pushes new items to a connected app', async (t) => {
+  const worker = await startWorker()
+  t.after(() => worker.close())
+  const wsURL = new URL(wsPath, worker.url)
+  wsURL.protocol = 'ws:'
+  const socket = new WsClientSocket(wsURL.toString(), {
+    headers: { Authorization: 'Bearer ' + hookToken },
+  })
+  t.after(() => socket.close())
+  const messages: string[] = []
+  let notify: (() => void) | undefined
+  socket.on('message', (data) => {
+    messages.push(String(data))
+    notify?.()
+  })
+  await new Promise<void>((resolve, reject) => {
+    socket.on('open', () => resolve())
+    socket.on('error', (error) => reject(error))
+  })
+
+  // The application-level heartbeat is answered.
+  socket.send('ping')
+  await new Promise<void>((resolve) => {
+    const check = () => (messages.includes('pong') ? resolve() : (notify = check))
+    check()
+  })
+
+  const posted = await fetch(new URL(queuePath, worker.url), {
+    method: 'POST',
+    body: JSON.stringify({ text: 'WebSocketで届く一文です。' }),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + hookToken },
+  })
+  assert.equal(posted.status, 201)
+  const receipt = (await posted.json()) as { id: string }
+
+  const deadline = Date.now() + 5000
+  let push: { type: string; item: { id: string; text: string; created_at: string } } | undefined
+  while (Date.now() < deadline && !push) {
+    const found = messages
+      .filter((message) => message.startsWith('{'))
+      .map((message) => JSON.parse(message) as typeof push)
+      .find((message) => message?.item.id === receipt.id)
+    if (found) push = found
+    else await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.ok(push, 'expected a websocket push for the posted item')
+  assert.equal(push.type, 'voice_item')
+  assert.equal(push.item.text, 'WebSocketで届く一文です。')
+  assert.ok(!Number.isNaN(Date.parse(push.item.created_at)))
+
+  // The REST routes are unchanged: the item is still listed and ackable.
+  const listed = await fetch(new URL(queuePath, worker.url), {
+    headers: { Authorization: 'Bearer ' + hookToken },
+  })
+  assert.equal(listed.status, 200)
+  const { items } = (await listed.json()) as { items: { id: string }[] }
+  assert.deepEqual(items.map((item) => item.id), [receipt.id])
 })
 
 test('existing hook and photo routes keep their auth behaviour', async (t) => {

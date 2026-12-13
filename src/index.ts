@@ -19,7 +19,7 @@ import { wecom } from './providers/wecom.ts'
 import { x } from './providers/x.ts'
 import { customWebhook, inbox, type WorkerEnv } from './webhook.ts'
 import { googleOAuthCallback, googleOAuthStart, photoUpload } from './photos.ts'
-import { voiceAck, voiceEnqueue, voiceList } from './voiceq.ts'
+import { voiceAck, voiceEnqueue, voiceList, voiceWebSocket } from './voiceq.ts'
 import { homePage, privacyPage, termsPage } from './pages.ts'
 
 export { Inbox } from './inbox.ts'
@@ -81,6 +81,8 @@ app.post(
 )
 
 app.get('/v1/voice/queue', checkTokenRoles, voiceAppAuth, voiceList)
+
+app.get('/v1/voice/ws', checkTokenRoles, voiceAppAuth, voiceWebSocket)
 
 app.post(
   '/v1/voice/ack',

@@ -442,6 +442,74 @@ export class Inbox extends DurableObject<MuseBindings> {
     })
   }
 
+  // The voice WebSocket upgrade terminates here, inside the Durable
+  // Object, so the socket can hibernate with the object and still
+  // receive queue broadcasts when a new line is posted. Authentication
+  // already happened at the Worker route (app token); this fetch only
+  // ever receives the forwarded, authenticated upgrade request.
+  async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname !== '/v1/voice/ws') {
+      return new Response('Not found', { status: 404 })
+    }
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected a WebSocket upgrade', { status: 426 })
+    }
+    const pair = new WebSocketPair()
+    const client = pair[0]
+    const server = pair[1]
+    this.ctx.acceptWebSocket(server)
+    return new Response(null, { status: 101, webSocket: client })
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    // Protocol-level pings are answered by the runtime itself, even
+    // while hibernating. At the application level the app only ever
+    // sends a text heartbeat, answered here so it can tell a live
+    // socket from a silently dead one.
+    if (message === 'ping') {
+      try {
+        ws.send('pong')
+      } catch {
+        // The socket is already gone; the runtime prunes it.
+      }
+    }
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string) {
+    try {
+      ws.close(code, reason)
+    } catch {
+      // Already closed.
+    }
+  }
+
+  async webSocketError(ws: WebSocket) {
+    try {
+      ws.close(1011, 'WebSocket error')
+    } catch {
+      // Already closed.
+    }
+  }
+
+  private broadcastVoiceItem(entry: VoiceQueueItem) {
+    const message = JSON.stringify({
+      type: 'voice_item',
+      item: {
+        id: entry.id,
+        text: entry.text,
+        ...(entry.style ? { style: entry.style } : {}),
+        created_at: new Date(entry.createdAt).toISOString(),
+      },
+    })
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.send(message)
+      } catch {
+        // A dead socket must not fail the enqueue; the runtime prunes it.
+      }
+    }
+  }
+
   private runVoice<T>(operation: () => T): Promise<T> {
     const run = this.voiceUpdates.then(operation)
     this.voiceUpdates = run.then(
@@ -478,6 +546,7 @@ export class Inbox extends DurableObject<MuseBindings> {
         dropped++
       }
       this.ctx.storage.kv.put('voice-queue-v1', items)
+      this.broadcastVoiceItem(entry)
       return { id: entry.id, dropped }
     })
   }

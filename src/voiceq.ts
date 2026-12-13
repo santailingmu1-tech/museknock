@@ -44,6 +44,15 @@ export const voiceList: Handler<WorkerEnv> = async (c) => {
   })
 }
 
+export const voiceWebSocket: Handler<WorkerEnv> = async (c) => {
+  if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
+    return c.text('Expected a WebSocket upgrade', 426)
+  }
+  // The upgrade terminates inside the Durable Object (hibernation API),
+  // which broadcasts each new queue item to connected sockets.
+  return inbox(c.env).fetch(c.req.raw)
+}
+
 export const voiceAck: Handler<WorkerEnv> = async (c) => {
   const data = ackInput.safeParse(await c.req.json().catch(() => null))
   if (!data.success) return c.text('Invalid voice ack', 400)
