@@ -30,6 +30,14 @@ import {
 export const WHISPER_MODEL = '@cf/openai/whisper-large-v3-turbo'
 export const CORRECTION_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 
+// Minimal structural view of the Workers AI binding. The global `Ai`
+// type from @cloudflare/workers-types is deliberately not used: the
+// node-side tsconfig (tests/scripts) compiles this module without the
+// workers types loaded, and the two call sites only need run().
+export type VoiceAi = {
+  run: (model: string, input: Record<string, unknown>) => Promise<unknown>
+}
+
 export type DictChange = { from: string; to: string; reason: string }
 
 export type TranscriptionResult = {
@@ -156,7 +164,7 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-export async function transcribeAndCorrect(ai: Ai, body: ArrayBuffer): Promise<TranscriptionResult> {
+export async function transcribeAndCorrect(ai: VoiceAi, body: ArrayBuffer): Promise<TranscriptionResult> {
   // Stage-tagged errors let the caller report which step failed via the
   // X-Voice-Path response header (audio.ts) without logging any content.
   let whisper: { text?: string }

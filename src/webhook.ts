@@ -2,6 +2,7 @@ import type { Handler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { identifier } from './identifiers.ts'
 import type { Inbox, MuseBindings } from './inbox.ts'
+import type { VoiceAi } from './voice-transcribe.ts'
 
 export type WorkerEnv = {
   Bindings: MuseBindings & {
@@ -9,7 +10,7 @@ export type WorkerEnv = {
     // Workers AI, used by the audio intake fast path (voice-transcribe.ts).
     // Optional so the Worker still runs — on the watcher fallback path —
     // if the binding is ever removed from wrangler.jsonc.
-    AI?: Ai
+    AI?: VoiceAi
     HOOK_TOKEN?: string
     VOICE_APP_TOKEN?: string
     MCP_TOKEN?: string
