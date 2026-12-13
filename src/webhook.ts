@@ -6,6 +6,10 @@ import type { Inbox, MuseBindings } from './inbox.ts'
 export type WorkerEnv = {
   Bindings: MuseBindings & {
     INBOX: DurableObjectNamespace<Inbox>
+    // Workers AI, used by the audio intake fast path (voice-transcribe.ts).
+    // Optional so the Worker still runs — on the watcher fallback path —
+    // if the binding is ever removed from wrangler.jsonc.
+    AI?: Ai
     HOOK_TOKEN?: string
     VOICE_APP_TOKEN?: string
     MCP_TOKEN?: string

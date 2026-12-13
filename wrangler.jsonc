@@ -5,6 +5,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-19",
   "triggers": { "crons": ["*/5 * * * *"] },
+  "ai": { "binding": "AI" },
   "durable_objects": {
     "bindings": [{ "name": "INBOX", "class_name": "Inbox" }]
   },

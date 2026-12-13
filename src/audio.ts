@@ -7,13 +7,25 @@ import {
   uploadGoogleDriveFile,
 } from './google-drive.ts'
 import { inbox, type WorkerEnv } from './webhook.ts'
+import { transcribeAndCorrect, transcriptNotificationText } from './voice-transcribe.ts'
 
 // Audio intake for the voice-input improvement path: the iPhone shortcut
-// records audio (instead of dictating) and posts the file here. The file is
-// saved to the same Google Drive folder as photos, and the main chat is
-// notified with the fileId so the server-side pipeline (transcription with
-// Groq Whisper, then the personal correction layer) can pick it up.
-// This handler mirrors photoUpload in photos.ts step for step.
+// records audio (instead of dictating) and posts the file here.
+//
+// Fast path (2026-12-14): when the Workers AI binding is present, the
+// recording is transcribed and corrected inside the Worker (see
+// voice-transcribe.ts, same dictionary and quality gates as the
+// server-side pipeline), saved to Drive under a done_ name, and the main
+// chat is notified with the corrected transcript directly. The done_
+// prefix keeps the file out of the server watcher's queue: the watcher
+// only picks up names containing "audio_", so a recording handled here
+// is never processed twice.
+//
+// Fallback: if the AI binding is missing or in-Worker processing fails,
+// the original behaviour applies unchanged — the file is saved as
+// audio_* and the main chat is notified with the fileId so the
+// server-side pipeline (transcription with Groq Whisper, then the
+// personal correction layer) picks it up via the watcher.
 
 const audioExtensions: Record<string, string> = {
   'audio/mp4': 'm4a',
@@ -55,7 +67,19 @@ export const audioUpload: Handler<WorkerEnv> = async (c) => {
   const recordedAt = c.req.header('X-Audio-Recorded-At')
   const receivedAt = new Date()
   const extension = audioExtensions[media] ?? 'bin'
-  const name = `audio_${stamp(receivedAt)}${recordedAt ? `_recorded_${recordedStamp(recordedAt)}` : ''}.${extension}`
+  const suffix = `${stamp(receivedAt)}${recordedAt ? `_recorded_${recordedStamp(recordedAt)}` : ''}.${extension}`
+
+  // In-Worker transcription + correction. Any failure leaves `processed`
+  // null and the fallback path below runs exactly as before.
+  let processed: Awaited<ReturnType<typeof transcribeAndCorrect>> | null = null
+  if (c.env.AI) {
+    try {
+      processed = await transcribeAndCorrect(c.env.AI, body)
+    } catch {
+      processed = null
+    }
+  }
+  const name = processed ? `done_${suffix}` : `audio_${suffix}`
 
   let fileId: string
   try {
@@ -76,13 +100,20 @@ export const audioUpload: Handler<WorkerEnv> = async (c) => {
     return c.text('Google Drive upload failed', 502)
   }
 
-  const text = [
-    '音声が届いたよ',
-    `fileId: ${fileId}`,
-    `録音日時: ${recordedAt ?? receivedAt.toISOString()}`,
-    `file: https://drive.google.com/file/d/${fileId}/view`,
-  ].join('\n')
-  const receipt = await inbox(c.env).enqueue({ source: 'custom', key, type: 'audio', text })
+  const text = processed
+    ? transcriptNotificationText(processed, fileId)
+    : [
+        '音声が届いたよ',
+        `fileId: ${fileId}`,
+        `録音日時: ${recordedAt ?? receivedAt.toISOString()}`,
+        `file: https://drive.google.com/file/d/${fileId}/view`,
+      ].join('\n')
+  const receipt = await inbox(c.env).enqueue({
+    source: 'custom',
+    key,
+    type: processed ? 'voice_transcript' : 'audio',
+    text,
+  })
   if ('invalidBreaker' in receipt) return c.text('Correct CIRCUIT_BREAKER and retry', 503)
   if ('credentialStorageUnavailable' in receipt) {
     return c.text('Credential storage is unavailable', 503)
