@@ -157,24 +157,42 @@ export function toBase64(bytes: Uint8Array): string {
 }
 
 export async function transcribeAndCorrect(ai: Ai, body: ArrayBuffer): Promise<TranscriptionResult> {
-  const whisper = (await ai.run(WHISPER_MODEL, {
-    audio: toBase64(new Uint8Array(body)),
-    task: 'transcribe',
-    language: 'ja',
-    initial_prompt: INITIAL_PROMPT,
-  })) as { text?: string }
+  // Stage-tagged errors let the caller report which step failed via the
+  // X-Voice-Path response header (audio.ts) without logging any content.
+  let whisper: { text?: string }
+  try {
+    whisper = (await ai.run(WHISPER_MODEL, {
+      audio: toBase64(new Uint8Array(body)),
+      task: 'transcribe',
+      language: 'ja',
+      initial_prompt: INITIAL_PROMPT,
+    })) as { text?: string }
+  } catch (error) {
+    throw new Error(`whisper: ${error instanceof Error ? error.message : String(error)}`)
+  }
   const raw = (whisper.text ?? '').trim()
-  if (!raw) throw new Error('Whisper returned no text')
+  if (!raw) throw new Error('whisper: Whisper returned no text')
 
   const { text: afterDict, changes: dictChanges } = applyDictionary(raw)
   const prompt = buildCorrectionPrompt(raw, afterDict, dictChanges)
-  const completion = (await ai.run(CORRECTION_MODEL, {
-    messages: [{ role: 'user', content: prompt }],
-    temperature: 0.2,
-    max_tokens: 1024,
-  })) as { response?: string }
-  if (!completion.response) throw new Error('Correction model returned no response')
-  const finished = finishCorrection(parseLlmJson(completion.response), raw, afterDict)
+  let completion: { response?: string }
+  try {
+    completion = (await ai.run(CORRECTION_MODEL, {
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.2,
+      max_tokens: 1024,
+    })) as { response?: string }
+  } catch (error) {
+    throw new Error(`correct: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (!completion.response) throw new Error('correct: Correction model returned no response')
+  let parsed: LlmCorrection
+  try {
+    parsed = parseLlmJson(completion.response)
+  } catch (error) {
+    throw new Error(`parse: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const finished = finishCorrection(parsed, raw, afterDict)
   return { raw, afterDict, dictChanges, ...finished }
 }
 

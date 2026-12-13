@@ -70,15 +70,21 @@ export const audioUpload: Handler<WorkerEnv> = async (c) => {
   const suffix = `${stamp(receivedAt)}${recordedAt ? `_recorded_${recordedStamp(recordedAt)}` : ''}.${extension}`
 
   // In-Worker transcription + correction. Any failure leaves `processed`
-  // null and the fallback path below runs exactly as before.
+  // null and the fallback path below runs exactly as before. The stage is
+  // surfaced in the X-Voice-Path response header for observability.
   let processed: Awaited<ReturnType<typeof transcribeAndCorrect>> | null = null
+  let voicePath = 'no-binding'
   if (c.env.AI) {
     try {
       processed = await transcribeAndCorrect(c.env.AI, body)
-    } catch {
+      voicePath = 'worker'
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      voicePath = `fallback-${message.split(':')[0] || 'unknown'}`
       processed = null
     }
   }
+  c.header('X-Voice-Path', voicePath)
   const name = processed ? `done_${suffix}` : `audio_${suffix}`
 
   let fileId: string
