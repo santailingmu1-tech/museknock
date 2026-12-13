@@ -19,6 +19,7 @@ import { wecom } from './providers/wecom.ts'
 import { x } from './providers/x.ts'
 import { customWebhook, inbox, type WorkerEnv } from './webhook.ts'
 import { googleOAuthCallback, googleOAuthStart, photoUpload } from './photos.ts'
+import { audioUpload } from './audio.ts'
 import { voiceAck, voiceEnqueue, voiceEvents, voiceList, voiceWebSocket } from './voiceq.ts'
 import { homePage, privacyPage, termsPage } from './pages.ts'
 
@@ -59,6 +60,14 @@ app.post(
   checkTokenRoles,
   bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN) }),
   photoUpload,
+)
+
+app.post(
+  '/v1/audio',
+  bodyLimit({ maxSize: 25 * 1024 * 1024 }),
+  checkTokenRoles,
+  bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN) }),
+  audioUpload,
 )
 
 const voiceAuth = bearerAuth<WorkerEnv>({
