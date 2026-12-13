@@ -7,6 +7,7 @@ const hookToken = 'HOOK_TOKEN-test'
 const queuePath = '/v1/voice/queue'
 const ackPath = '/v1/voice/ack'
 const wsPath = '/v1/voice/ws'
+const eventsPath = '/v1/voice/events'
 
 // `ws` ships with miniflare's dependency tree but has no bundled types;
 // describe just the client surface these tests use.
@@ -209,6 +210,162 @@ test('voice websocket pushes new items to a connected app', async (t) => {
   assert.equal(listed.status, 200)
   const { items } = (await listed.json()) as { items: { id: string }[] }
   assert.deepEqual(items.map((item) => item.id), [receipt.id])
+})
+
+interface VoiceEventShape {
+  ts: string
+  type: string
+  msg_id?: string
+  detail?: Record<string, unknown>
+}
+
+test('voice events log traces enqueue, push, poll and ack by msg_id', async (t) => {
+  const worker = await startWorker()
+  t.after(() => worker.close())
+  const authed = (path: string, token?: string) =>
+    fetch(new URL(path, worker.url), {
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    })
+  // Unauthenticated and wrong-token reads are rejected.
+  assert.equal((await authed(eventsPath)).status, 401)
+  assert.equal((await authed(eventsPath, 'wrong-token')).status, 401)
+
+  const events = async (path: string = eventsPath) => {
+    const response = await authed(path, hookToken)
+    assert.equal(response.status, 200)
+    return (await response.json()) as { events: VoiceEventShape[] }
+  }
+  assert.deepEqual(await events(), { events: [] })
+
+  const secretText = 'イベントに残ってはいけない本文です。'
+  const posted = await fetch(new URL(queuePath, worker.url), {
+    method: 'POST',
+    body: JSON.stringify({ text: secretText }),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + hookToken },
+  })
+  assert.equal(posted.status, 201)
+  const receipt = (await posted.json()) as { id: string }
+
+  // Listing (the app's poll) and acking are recorded too.
+  const listed = await authed(queuePath, hookToken)
+  assert.equal(listed.status, 200)
+  const acked = await fetch(new URL(ackPath, worker.url), {
+    method: 'POST',
+    body: JSON.stringify({ id: receipt.id }),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + hookToken },
+  })
+  assert.equal(acked.status, 204)
+
+  const all = (await events()).events
+  const types = all.map((event) => event.type)
+  assert.deepEqual(types, ['enqueue', 'ws_push', 'poll_req', 'ack'])
+  for (const event of all) assert.ok(!Number.isNaN(Date.parse(event.ts)))
+  const enqueue = all[0]
+  assert.equal(enqueue.msg_id, receipt.id)
+  assert.equal(enqueue.detail?.text_len, secretText.length)
+  assert.equal(enqueue.detail?.connections, 0)
+  const push = all[1]
+  assert.equal(push.msg_id, receipt.id)
+  assert.equal(push.detail?.delivered, 0)
+  const poll = all[2]
+  assert.equal(poll.detail?.returned, 1)
+  assert.deepEqual(poll.detail?.ids, [receipt.id])
+  const ack = all[3]
+  assert.equal(ack.msg_id, receipt.id)
+  assert.equal(ack.detail?.removed, true)
+  // The text body itself is never written to the log.
+  assert.ok(!JSON.stringify(all).includes(secretText))
+
+  // Filtering by msg_id returns that item's events plus polls that
+  // returned it, and nothing for an unknown id.
+  const filtered = (await events(`${eventsPath}?msg_id=${receipt.id}`)).events
+  assert.deepEqual(
+    filtered.map((event) => event.type),
+    ['enqueue', 'ws_push', 'poll_req', 'ack'],
+  )
+  assert.deepEqual(await events(`${eventsPath}?msg_id=no-such-id`), { events: [] })
+})
+
+test('voice events are readable with a dedicated app token as well', async (t) => {
+  const worker = await startWorker(undefined, { VOICE_APP_TOKEN: 'app-token-test' })
+  t.after(() => worker.close())
+  const posted = await fetch(new URL(queuePath, worker.url), {
+    method: 'POST',
+    body: JSON.stringify({ text: 'アプリトークンで読む一文です。' }),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + hookToken },
+  })
+  assert.equal(posted.status, 201)
+  for (const token of ['app-token-test', hookToken]) {
+    const response = await fetch(new URL(eventsPath, worker.url), {
+      headers: { Authorization: 'Bearer ' + token },
+    })
+    assert.equal(response.status, 200)
+    const { events } = (await response.json()) as { events: VoiceEventShape[] }
+    assert.ok(events.some((event) => event.type === 'enqueue'))
+  }
+})
+
+test('voice events records a websocket close', async (t) => {
+  const worker = await startWorker()
+  t.after(() => worker.close())
+  const wsURL = new URL(wsPath, worker.url)
+  wsURL.protocol = 'ws:'
+  const socket = new WsClientSocket(wsURL.toString(), {
+    headers: { Authorization: 'Bearer ' + hookToken },
+  })
+  await new Promise<void>((resolve, reject) => {
+    socket.on('open', () => resolve())
+    socket.on('error', (error) => reject(error))
+  })
+  socket.close()
+  const deadline = Date.now() + 5000
+  let close: VoiceEventShape | undefined
+  while (Date.now() < deadline && !close) {
+    const response = await fetch(new URL(eventsPath, worker.url), {
+      headers: { Authorization: 'Bearer ' + hookToken },
+    })
+    assert.equal(response.status, 200)
+    const { events } = (await response.json()) as { events: VoiceEventShape[] }
+    close = events.find((event) => event.type === 'ws_close')
+    if (!close) await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  assert.ok(close, 'expected a ws_close event')
+  assert.equal(typeof close.detail?.code, 'number')
+})
+
+test('voice events ring buffer keeps only the most recent 200 entries', async (t) => {
+  const worker = await startWorker()
+  t.after(() => worker.close())
+  const post = (text: string) =>
+    fetch(new URL(queuePath, worker.url), {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + hookToken },
+    })
+  let lastId = ''
+  // Each post records enqueue + ws_push, so 105 posts produce 210 events.
+  for (let i = 0; i < 105; i++) {
+    const response = await post('ring ' + i)
+    assert.equal(response.status, 201)
+    lastId = ((await response.json()) as { id: string }).id
+  }
+  const response = await fetch(new URL(eventsPath, worker.url), {
+    headers: { Authorization: 'Bearer ' + hookToken },
+  })
+  assert.equal(response.status, 200)
+  const { events } = (await response.json()) as { events: VoiceEventShape[] }
+  assert.equal(events.length, 200)
+  // The newest events survive; the oldest were dropped.
+  assert.equal(events.at(-1)?.type, 'ws_push')
+  assert.equal(events.at(-1)?.msg_id, lastId)
+  const filtered = await fetch(new URL(`${eventsPath}?msg_id=${lastId}`, worker.url), {
+    headers: { Authorization: 'Bearer ' + hookToken },
+  })
+  const filteredBody = (await filtered.json()) as { events: VoiceEventShape[] }
+  assert.deepEqual(
+    filteredBody.events.map((event) => event.type),
+    ['enqueue', 'ws_push'],
+  )
 })
 
 test('existing hook and photo routes keep their auth behaviour', async (t) => {

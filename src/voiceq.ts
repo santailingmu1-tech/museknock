@@ -53,6 +53,15 @@ export const voiceWebSocket: Handler<WorkerEnv> = async (c) => {
   return inbox(c.env).fetch(c.req.raw)
 }
 
+export const voiceEvents: Handler<WorkerEnv> = async (c) => {
+  const msgId = c.req.query('msg_id') ?? c.req.query('msgId')
+  if (msgId !== undefined && (msgId.length < 1 || msgId.length > 64)) {
+    return c.text('Invalid msg_id', 400)
+  }
+  const events = await inbox(c.env).voiceEvents(msgId)
+  return c.json({ events })
+}
+
 export const voiceAck: Handler<WorkerEnv> = async (c) => {
   const data = ackInput.safeParse(await c.req.json().catch(() => null))
   if (!data.success) return c.text('Invalid voice ack', 400)

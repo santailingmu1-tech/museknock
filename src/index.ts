@@ -19,7 +19,7 @@ import { wecom } from './providers/wecom.ts'
 import { x } from './providers/x.ts'
 import { customWebhook, inbox, type WorkerEnv } from './webhook.ts'
 import { googleOAuthCallback, googleOAuthStart, photoUpload } from './photos.ts'
-import { voiceAck, voiceEnqueue, voiceList, voiceWebSocket } from './voiceq.ts'
+import { voiceAck, voiceEnqueue, voiceEvents, voiceList, voiceWebSocket } from './voiceq.ts'
 import { homePage, privacyPage, termsPage } from './pages.ts'
 
 export { Inbox } from './inbox.ts'
@@ -80,7 +80,18 @@ app.post(
   voiceEnqueue,
 )
 
+// The measurement log is readable with either token: the app token (the
+// device side) or the hook token (the server side that posts the lines).
+const voiceEventsAuth = bearerAuth<WorkerEnv>({
+  // matches() returns a promise, so both comparisons must be awaited;
+  // a bare `a || b` would short-circuit on the first (truthy) promise.
+  verifyToken: async (token, c) =>
+    (await matches(token, c.env.VOICE_APP_TOKEN)) || (await matches(token, c.env.HOOK_TOKEN)),
+})
+
 app.get('/v1/voice/queue', checkTokenRoles, voiceAppAuth, voiceList)
+
+app.get('/v1/voice/events', checkTokenRoles, voiceEventsAuth, voiceEvents)
 
 app.get('/v1/voice/ws', checkTokenRoles, voiceAppAuth, voiceWebSocket)
 

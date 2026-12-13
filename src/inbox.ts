@@ -19,6 +19,29 @@ export interface VoiceQueueItem {
   createdAt: number
 }
 
+export interface VoiceEvent {
+  /** ISO-8601 timestamp of the event. */
+  ts: string
+  type: 'enqueue' | 'ws_push' | 'ws_close' | 'poll_req' | 'ack'
+  /** Queue item id this event belongs to, when it belongs to exactly one. */
+  msg_id?: string
+  detail?: {
+    text_len?: number
+    dropped?: number
+    connections?: number
+    delivered?: number
+    code?: number
+    reason?: string
+    error?: boolean
+    returned?: number
+    ids?: string[]
+    removed?: boolean
+  }
+}
+
+export const VOICE_EVENTS_LIMIT = 200
+const VOICE_EVENTS_KEY = 'voice-events-v1'
+
 export const VOICE_QUEUE_LIMIT = 20
 
 // Voice lines are conversational: anything older than this is stale and is
@@ -476,6 +499,15 @@ export class Inbox extends DurableObject<MuseBindings> {
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string) {
+    this.recordVoiceEvent({
+      ts: new Date().toISOString(),
+      type: 'ws_close',
+      detail: {
+        code,
+        ...(reason ? { reason: reason.slice(0, 100) } : {}),
+        connections: this.ctx.getWebSockets().length,
+      },
+    })
     try {
       ws.close(code, reason)
     } catch {
@@ -484,11 +516,38 @@ export class Inbox extends DurableObject<MuseBindings> {
   }
 
   async webSocketError(ws: WebSocket) {
+    this.recordVoiceEvent({
+      ts: new Date().toISOString(),
+      type: 'ws_close',
+      detail: { code: 1011, error: true, connections: this.ctx.getWebSockets().length },
+    })
     try {
       ws.close(1011, 'WebSocket error')
     } catch {
       // Already closed.
     }
+  }
+
+  // Server-side measurement log for the voice queue (P0-6): enqueue,
+  // ws_push, ws_close, poll_req and ack, keyed by msg_id so a single
+  // posted line can be traced end to end. Text bodies are never logged,
+  // only ids and lengths. The buffer is a plain synchronous KV read /
+  // append / write with no awaits in between, so concurrent callers
+  // (including webSocketClose, which runs outside runVoice) cannot
+  // interleave and lose entries. It lives under its own key, separate
+  // from the queue itself, so the queue TTL pruning never touches it.
+  private recordVoiceEvent(event: VoiceEvent) {
+    const events = this.ctx.storage.kv.get<VoiceEvent[]>(VOICE_EVENTS_KEY) ?? []
+    events.push(event)
+    this.ctx.storage.kv.put(VOICE_EVENTS_KEY, events.slice(-VOICE_EVENTS_LIMIT))
+  }
+
+  voiceEvents(msgId?: string): VoiceEvent[] {
+    const events = this.ctx.storage.kv.get<VoiceEvent[]>(VOICE_EVENTS_KEY) ?? []
+    if (!msgId) return events
+    return events.filter(
+      (event) => event.msg_id === msgId || event.detail?.ids?.includes(msgId),
+    )
   }
 
   private broadcastVoiceItem(entry: VoiceQueueItem) {
@@ -501,13 +560,22 @@ export class Inbox extends DurableObject<MuseBindings> {
         created_at: new Date(entry.createdAt).toISOString(),
       },
     })
-    for (const socket of this.ctx.getWebSockets()) {
+    const sockets = this.ctx.getWebSockets()
+    let delivered = 0
+    for (const socket of sockets) {
       try {
         socket.send(message)
+        delivered++
       } catch {
         // A dead socket must not fail the enqueue; the runtime prunes it.
       }
     }
+    this.recordVoiceEvent({
+      ts: new Date().toISOString(),
+      type: 'ws_push',
+      msg_id: entry.id,
+      detail: { connections: sockets.length, delivered },
+    })
   }
 
   private runVoice<T>(operation: () => T): Promise<T> {
@@ -546,6 +614,16 @@ export class Inbox extends DurableObject<MuseBindings> {
         dropped++
       }
       this.ctx.storage.kv.put('voice-queue-v1', items)
+      this.recordVoiceEvent({
+        ts: new Date(entry.createdAt).toISOString(),
+        type: 'enqueue',
+        msg_id: entry.id,
+        detail: {
+          text_len: entry.text.length,
+          dropped,
+          connections: this.ctx.getWebSockets().length,
+        },
+      })
       this.broadcastVoiceItem(entry)
       return { id: entry.id, dropped }
     })
@@ -556,6 +634,11 @@ export class Inbox extends DurableObject<MuseBindings> {
       const items = this.ctx.storage.kv.get<VoiceQueueItem[]>('voice-queue-v1') ?? []
       const fresh = this.pruneVoiceQueue(items)
       if (fresh.length !== items.length) this.ctx.storage.kv.put('voice-queue-v1', fresh)
+      this.recordVoiceEvent({
+        ts: new Date().toISOString(),
+        type: 'poll_req',
+        detail: { returned: fresh.length, ids: fresh.map((item) => item.id) },
+      })
       return fresh
     })
   }
@@ -564,9 +647,15 @@ export class Inbox extends DurableObject<MuseBindings> {
     return this.runVoice(() => {
       const items = this.ctx.storage.kv.get<VoiceQueueItem[]>('voice-queue-v1') ?? []
       const next = items.filter((item) => item.id !== id)
-      if (next.length === items.length) return false
-      this.ctx.storage.kv.put('voice-queue-v1', next)
-      return true
+      const removed = next.length !== items.length
+      if (removed) this.ctx.storage.kv.put('voice-queue-v1', next)
+      this.recordVoiceEvent({
+        ts: new Date().toISOString(),
+        type: 'ack',
+        msg_id: id,
+        detail: { removed },
+      })
+      return removed
     })
   }
 
