@@ -400,6 +400,34 @@ export class Inbox extends DurableObject<MuseBindings> {
     return 'accepted'
   }
 
+  async saveGoogleRefreshToken(refreshToken: string) {
+    return this.updateCredentials(async () => {
+      if (!this.credentialStorageReady) return 'unavailable' as const
+      await this.credentials.put('google-drive.oauth', { refreshToken })
+      return 'saved' as const
+    })
+  }
+
+  async googleDriveState() {
+    if (!this.credentialStorageReady) return null
+    const [oauth, folder] = await Promise.all([
+      this.credentials.get('google-drive.oauth'),
+      this.credentials.get('google-drive.folder'),
+    ])
+    return {
+      refreshToken: oauth?.refreshToken ?? null,
+      folderId: folder?.folderId ?? null,
+    }
+  }
+
+  async saveGoogleDriveFolderId(folderId: string) {
+    return this.updateCredentials(async () => {
+      if (!this.credentialStorageReady) return 'unavailable' as const
+      await this.credentials.put('google-drive.folder', { folderId })
+      return 'saved' as const
+    })
+  }
+
   async pollSources() {
     if (!this.getSetupStatus().ready) return
     // Scheduled invocations can overlap while the first one is waiting on the Bluesky API.

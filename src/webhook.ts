@@ -19,6 +19,8 @@ export type WorkerEnv = {
     WECOM_TOKEN?: string
     WECOM_ENCODING_AES_KEY?: string
     WECOM_CORP_ID?: string
+    GOOGLE_OAUTH_CLIENT_ID?: string
+    GOOGLE_OAUTH_CLIENT_SECRET?: string
   }
 }
 

@@ -13,6 +13,8 @@ type Records = {
   [pairing: `device:${string}`]: MuseDevice
   [setup: `browser:${string}`]: BrowserSetupSession
   'bluesky-notifications.session': { fingerprint: string; session: BlueskySession }
+  'google-drive.oauth': { refreshToken: string }
+  'google-drive.folder': { folderId: string }
 }
 
 const prefix = 'credentials:'

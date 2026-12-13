@@ -18,6 +18,8 @@ import { twilio } from './providers/twilio.ts'
 import { wecom } from './providers/wecom.ts'
 import { x } from './providers/x.ts'
 import { customWebhook, inbox, type WorkerEnv } from './webhook.ts'
+import { googleOAuthCallback, googleOAuthStart, photoUpload } from './photos.ts'
+import { homePage, privacyPage, termsPage } from './pages.ts'
 
 export { Inbox } from './inbox.ts'
 
@@ -49,6 +51,21 @@ app.post(
   bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN) }),
   customWebhook,
 )
+
+app.post(
+  '/v1/photos',
+  bodyLimit({ maxSize: 25 * 1024 * 1024 }),
+  checkTokenRoles,
+  bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN) }),
+  photoUpload,
+)
+
+app.get('/oauth/start', googleOAuthStart)
+app.get('/oauth/callback', googleOAuthCallback)
+
+app.get('/home', homePage)
+app.get('/privacy', privacyPage)
+app.get('/terms', termsPage)
 
 const pairingInput = museDeviceSchema.omit({ access: true }).extend({
   replaces: z.string().regex(/^[0-9a-f]{64}$/).optional(),
