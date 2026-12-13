@@ -183,20 +183,25 @@ export async function transcribeAndCorrect(ai: VoiceAi, body: ArrayBuffer): Prom
 
   const { text: afterDict, changes: dictChanges } = applyDictionary(raw)
   const prompt = buildCorrectionPrompt(raw, afterDict, dictChanges)
-  let completion: { response?: string }
+  let completion: { response?: unknown }
   try {
     completion = (await ai.run(CORRECTION_MODEL, {
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.2,
       max_tokens: 1024,
-    })) as { response?: string }
+    })) as { response?: unknown }
   } catch (error) {
     throw new Error(`correct: ${error instanceof Error ? error.message : String(error)}`)
   }
   if (!completion.response) throw new Error('correct: Correction model returned no response')
+  // The binding may hand back the response already parsed as an object
+  // instead of a string; accept both shapes.
   let parsed: LlmCorrection
   try {
-    parsed = parseLlmJson(completion.response)
+    parsed =
+      typeof completion.response === 'string'
+        ? parseLlmJson(completion.response)
+        : (completion.response as LlmCorrection)
   } catch (error) {
     throw new Error(`parse: ${error instanceof Error ? error.message : String(error)}`)
   }
