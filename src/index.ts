@@ -19,6 +19,7 @@ import { wecom } from './providers/wecom.ts'
 import { x } from './providers/x.ts'
 import { customWebhook, inbox, type WorkerEnv } from './webhook.ts'
 import { googleOAuthCallback, googleOAuthStart, photoUpload } from './photos.ts'
+import { voiceAck, voiceEnqueue, voiceList } from './voiceq.ts'
 import { homePage, privacyPage, termsPage } from './pages.ts'
 
 export { Inbox } from './inbox.ts'
@@ -58,6 +59,35 @@ app.post(
   checkTokenRoles,
   bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN) }),
   photoUpload,
+)
+
+const voiceAuth = bearerAuth<WorkerEnv>({
+  verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN),
+})
+
+// The iPhone app gets its own read/ack token once VOICE_APP_TOKEN is set on
+// the Worker, so the server-side HOOK_TOKEN never has to live on the device.
+// Until that secret exists, the app routes fall back to HOOK_TOKEN.
+const voiceAppAuth = bearerAuth<WorkerEnv>({
+  verifyToken: (token, c) => matches(token, c.env.VOICE_APP_TOKEN ?? c.env.HOOK_TOKEN),
+})
+
+app.post(
+  '/v1/voice/queue',
+  bodyLimit({ maxSize: 16 * 1024 }),
+  checkTokenRoles,
+  voiceAuth,
+  voiceEnqueue,
+)
+
+app.get('/v1/voice/queue', checkTokenRoles, voiceAppAuth, voiceList)
+
+app.post(
+  '/v1/voice/ack',
+  bodyLimit({ maxSize: 4 * 1024 }),
+  checkTokenRoles,
+  voiceAppAuth,
+  voiceAck,
 )
 
 app.get('/oauth/start', googleOAuthStart)

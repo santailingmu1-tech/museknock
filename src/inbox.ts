@@ -12,6 +12,19 @@ import { bootstrapDevice, museDeviceSchema, pairingFingerprint, sideChatId, type
 import { DeliveryQueue, type HookEvent } from './store.ts'
 import type { BatchResult, Claim, Outcome } from './delivery.ts'
 
+export interface VoiceQueueItem {
+  id: string
+  text: string
+  style?: string
+  createdAt: number
+}
+
+export const VOICE_QUEUE_LIMIT = 20
+
+// Voice lines are conversational: anything older than this is stale and is
+// pruned instead of being read out when the app comes back to the foreground.
+export const VOICE_QUEUE_TTL_MS = 5 * 60 * 1000
+
 export type MuseBindings = MuseDeviceBindings & {
   CIRCUIT_BREAKER?: string
   CREDENTIAL_ENCRYPTION_KEY?: string
@@ -32,6 +45,7 @@ export class Inbox extends DurableObject<MuseBindings> {
   private activePoll?: Promise<void>
   private credentialUpdates: Promise<void> = Promise.resolve()
   private browserUpdates: Promise<void> = Promise.resolve()
+  private voiceUpdates: Promise<unknown> = Promise.resolve()
   private unsavedRotation?: { pairing: string; device: Awaited<ReturnType<typeof refreshMuseDevice>> }
 
   constructor(ctx: DurableObjectState, env: MuseBindings) {
@@ -425,6 +439,65 @@ export class Inbox extends DurableObject<MuseBindings> {
       if (!this.credentialStorageReady) return 'unavailable' as const
       await this.credentials.put('google-drive.folder', { folderId })
       return 'saved' as const
+    })
+  }
+
+  private runVoice<T>(operation: () => T): Promise<T> {
+    const run = this.voiceUpdates.then(operation)
+    this.voiceUpdates = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
+  }
+
+  private pruneVoiceQueue(items: VoiceQueueItem[]) {
+    const cutoff = Date.now() - VOICE_QUEUE_TTL_MS
+    return items.filter((item) => item.createdAt >= cutoff)
+  }
+
+  async voiceEnqueue(item: { text: string; style?: string; supersede?: boolean }) {
+    return this.runVoice(() => {
+      let items = this.pruneVoiceQueue(
+        this.ctx.storage.kv.get<VoiceQueueItem[]>('voice-queue-v1') ?? [],
+      )
+      let dropped = 0
+      if (item.supersede) {
+        dropped += items.length
+        items = []
+      }
+      const entry: VoiceQueueItem = {
+        id: crypto.randomUUID(),
+        text: item.text,
+        ...(item.style ? { style: item.style } : {}),
+        createdAt: Date.now(),
+      }
+      items.push(entry)
+      while (items.length > VOICE_QUEUE_LIMIT) {
+        items.shift()
+        dropped++
+      }
+      this.ctx.storage.kv.put('voice-queue-v1', items)
+      return { id: entry.id, dropped }
+    })
+  }
+
+  async voiceList(): Promise<VoiceQueueItem[]> {
+    return this.runVoice(() => {
+      const items = this.ctx.storage.kv.get<VoiceQueueItem[]>('voice-queue-v1') ?? []
+      const fresh = this.pruneVoiceQueue(items)
+      if (fresh.length !== items.length) this.ctx.storage.kv.put('voice-queue-v1', fresh)
+      return fresh
+    })
+  }
+
+  async voiceAck(id: string) {
+    return this.runVoice(() => {
+      const items = this.ctx.storage.kv.get<VoiceQueueItem[]>('voice-queue-v1') ?? []
+      const next = items.filter((item) => item.id !== id)
+      if (next.length === items.length) return false
+      this.ctx.storage.kv.put('voice-queue-v1', next)
+      return true
     })
   }
 
