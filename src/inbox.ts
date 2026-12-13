@@ -46,7 +46,10 @@ export const VOICE_QUEUE_LIMIT = 20
 
 // Voice lines are conversational: anything older than this is stale and is
 // pruned instead of being read out when the app comes back to the foreground.
-export const VOICE_QUEUE_TTL_MS = 5 * 60 * 1000
+// 15 minutes (extended from 5 on 2026-12-14): the app can be suspended in the
+// background for several minutes, and a 5-minute TTL lost lines that were
+// queued while it was frozen before it could fetch them on return.
+export const VOICE_QUEUE_TTL_MS = 15 * 60 * 1000
 
 export type MuseBindings = MuseDeviceBindings & {
   CIRCUIT_BREAKER?: string
